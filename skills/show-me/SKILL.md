@@ -152,45 +152,46 @@ The page is an Archify explainer: the conclusion first, then panels with native 
 A walkthrough is a guided tour of a PR or branch for a viewer app to render: chapters of stops, each stop a few sentences beside the real diff hunks it explains. It needs a commit range (a PR or branch), not a plan or topic. These steps replace section 2 and section 1's reading order; the file below is the whole output.
 
 1. **Pin the range.** For a PR: `gh pr view <n> --repo <owner/repo> --json baseRefOid,headRefOid`, fetch both (`git fetch origin pull/<n>/head` when the head branch is gone), then `base=$(git merge-base <baseRefOid> <headRefOid>)`. For a branch: `base=$(git merge-base origin/main HEAD)`, `head=$(git rev-parse HEAD)`. Store these two shas in `source`; the hunk numbering depends on them.
-2. **Build the digest.** `python3 SKILL_DIR/scripts/hunks.py --repo <clone> "$base" "$head" > ~/.show-me/walkthroughs/digests/<name>.txt`, where `<name>` is the output file's name from step 8 without `.json`; a shared path lets parallel runs overwrite each other's digest. It lists every hunk of `git diff base...head` as an alias `h1..hN` (file order, then hunk order) with its body, tags generated files, and prints an upper bound for the stop count. `SKILL_DIR` is this skill's folder. Hunk bodies stop at 80 lines (`--max-lines` raises it); read a cut hunk in full with `git diff "${base}...${head}" -- <path>`. Work from the aliases only: never invent one, never cite hunks by line number.
+2. **Build the digest.** `python3 SKILL_DIR/scripts/hunks.py --repo <clone> "$base" "$head" > ~/.show-me/walkthroughs/digests/<name>.txt`, where `<name>` is the output file's name from step 8 without `.json`; a shared path lets parallel runs overwrite each other's digest. It lists every hunk of `git diff base...head` as an alias `h1..hN` (file order, then hunk order) with its body (each line prefixed by its new-side line number), tags generated files, and prints an upper bound for the stop count. `SKILL_DIR` is this skill's folder. Hunk bodies stop at 80 lines (`--max-lines` raises it); read a cut hunk in full with `git diff "${base}...${head}" -- <path>`. Work from the aliases only: never invent one.
 3. **Read for behaviour, not intent.** Ignore the PR description and title for what the change does: describe what the diff does, so a mismatch with the author's story stays visible. Explore the code at `head` (callers of changed functions, the type a field joins, the test that proves a path) and cite what helps the reader as stop `context`. Read with `git show "${head}:path"` and find line numbers with `git grep -n <symbol> "${head}" -- <path>`; brace the variable, since zsh reads `$head:p` as a modifier. Commit messages may confirm scope but, like the description, never stand in for reading the diff.
-4. **Place every hunk once.** Each alias goes in at most one stop. Mechanical hunks (renames, imports, generated output, lockfiles, formatting, version bumps, trivial wiring) go to `routine` with one note per path instead of a stop. A `routine` path covers every hunk of that file not placed in a stop, so in a file that mixes real and mechanical hunks, place the real ones first and let the note name what is left (for example, "import of clock"). A hunk in neither is reported as uncovered; leave one out only on purpose.
-5. **Order to build up.** Start with the data shape or entry point a reader needs first, then the logic that uses it, then the edges. Put a test in the stop with the code it proves, not in a test chapter at the end; when one test hunk proves several stops, place it with the most important of them and name the others in its prose. Docs changes go in the stop for the behaviour they describe, or in a last chapter when they span the change. Group stops into chapters by concern; a small change has one chapter.
+4. **Place every hunk once.** Each alias goes in one stop, whole (`"h7"`) or split into new-side line ranges (`"h23:180-230"`, numbers from the digest). Split a large hunk, such as a whole new file, when its parts explain different stops: ranges of one hunk may sit in different stops but must not overlap, and every non-blank added line belongs in one of them; one stop may hold several ranges of the same hunk. A new file's package and import lines go with its first range. A range counts new-side numbers, so it spans the context lines inside it and shows the removed lines that sit between them; cut at blank lines between functions. Mechanical hunks (renames, imports, generated output, lockfiles, formatting, version bumps, trivial wiring) go to `routine` instead, listed by alias under their path with one note. A hunk in neither is reported as uncovered; leave one out only on purpose.
+5. **Order to build up.** Start with the data shape or entry point a reader needs first, then the logic that uses it, then the edges. Put a test in the stop with the code it proves, not in a test chapter at the end; when one test hunk proves several stops, split it by range, one test function per stop. Docs changes go in the stop for the behaviour they describe, or in a last chapter when they span the change. Group stops into chapters by concern; a small change has one chapter. Chapter icons: `bug` a fix, `wrench` plumbing or refactor, `path` a flow or entry point, `flask` tests, `doc` docs, `gear` config or build, `ui` screens and widgets, `data` schema, storage or stored shapes.
 6. **Size it.** About one stop per 2.5 hunks placed in stops; the digest's number is the upper bound before routine. A stop holds hunks that make one point together, usually from one file or one call path.
 7. **Write each stop.**
-   - `prose`: 2–4 sentences on the behaviour change: what happens now that did not before, and why it matters. Do not restate the diff line by line; the hunks sit beside it.
+   - `prose`: at most 80 words (split on whitespace) of markdown on the behaviour change: what happens now that did not before, and why it matters. Do not restate the diff line by line; the hunks sit beside it.
    - `importance`: `critical` for the few stops a reviewer must read (usually one to three), `context` for supporting ones, `normal` otherwise.
-   - `context`: unchanged code at `head` the reader needs, such as a caller or the type a hunk fills; `lines` is `10-24` in the head version of `path`.
-   - `diagram`, only when a picture beats the prose: `sequence` (`A -> B: message` lines) for calls between parts, `tree` (an indented call tree or file tree, `+`/`-` prefixes allowed) for structure, `text` for a small state or before/after sketch shown in a monospace block, `mermaid` only for a flow that branches. Same vocabulary as section 4a, one idea per diagram.
+   - `context`: code at `head` the reader needs beside the hunks, such as a caller, the type a hunk fills, or a changed part of another stop's hunk it builds on; `lines` is `10-24` in the head version of `path`.
+   - `diagram`, only when a picture beats the prose: `sequence` (`A -> B: message` lines) for calls between parts, `tree` (an indented call tree or file tree) for structure, `text` for a small state or before/after sketch; both render monospace; when they contrast before and after, mark every line diff-style with a leading `+`, `-` or space, and leave a diagram of wholly new behaviour unmarked, `mermaid` only for a flow that branches. Same vocabulary as section 4a, one idea per diagram.
    - `observations`: facts a reviewer would want flagged, never verdicts or to-dos. `decision` (a choice with a plausible alternative), `cost` (work, latency or storage added), `limitation` (a case it does not handle), `asymmetry` (two paths that now behave differently), `unproven` (behaviour no test covers). Write "No test covers a closed channel", not "Check that closed channels work".
-8. **Write the file** to `~/.show-me/walkthroughs/<repo>-<pr|branch>-<headsha12>.json`, where `<repo>` is the repository name without its owner, `<pr|branch>` is the PR number or the branch name with `/` replaced by `-`, and `<headsha12>` is the first 12 characters of `head`.
-9. **Check it.** `python3 SKILL_DIR/scripts/check_walkthrough.py <file> --repo <clone>`. Fix every error and rerun. Fix warnings unless leaving one is deliberate: an uncovered hunk you meant to skip, or a sizing warning on a change whose hunks really are that coupled.
+8. **Write the file**, without the root `hunks`, to `~/.show-me/walkthroughs/<repo>-<pr|branch>-<headsha12>.json`, where `<repo>` is the repository name without its owner, `<pr|branch>` is the PR number or the branch name with `/` replaced by `-`, and `<headsha12>` is the first 12 characters of `head`.
+9. **Anchor and check it.** `python3 SKILL_DIR/scripts/hunks.py --repo <clone> "$base" "$head" --into <file>` writes the root `hunks` (each alias's path and content id, so a viewer can tell when the diff moved on); they depend only on the diff, so edits to stops need no rerun. Then `python3 SKILL_DIR/scripts/check_walkthrough.py <file> --repo <clone>`. Fix every error and rerun. Fix warnings unless leaving one is deliberate: an uncovered hunk you meant to skip, or a sizing warning on a change whose hunks really are that coupled.
 10. **Reply** in two lines: the focus sentence, then the file path with the counts the checker printed.
 
-Format v0:
+Format v0.1:
 
 ```json
 {
-  "version": 0,
+  "version": 1,
   "source": {"kind": "pr", "repo": "owner/name", "pr": 123, "base": "<merge-base sha>", "head": "<head sha>"},
+  "hunks": {"h1": {"path": "pkg/x.go", "id": "pkg/x.go:1a2b3c4d"}},
   "title": "Short name of the change",
   "focus": "What changes for users, in one sentence.",
   "chapters": [{
-    "title": "Chapter title", "icon": "bug|wrench|path|flask|doc|gear", "blurb": "One sentence on this chapter.",
+    "title": "Chapter title", "icon": "bug|wrench|path|flask|doc|gear|ui|data", "blurb": "One sentence on this chapter.",
     "stops": [{
       "title": "Stop title", "importance": "critical|normal|context",
-      "prose": "2-4 sentences of behaviour.",
-      "hunks": ["h3", "h4"],
+      "prose": "Up to 80 words of behaviour.",
+      "hunks": ["h3", "h4", "h23:180-230"],
       "context": [{"path": "pkg/caller.go", "lines": "10-24", "why": "the only caller of X"}],
       "diagram": {"kind": "sequence|tree|text|mermaid", "source": "..."},
       "observations": [{"kind": "decision|cost|limitation|asymmetry|unproven", "note": "A fact."}]
     }]
   }],
-  "routine": [{"path": "go.sum", "note": "dependency bump"}]
+  "routine": [{"path": "go.sum", "hunks": ["h9"], "note": "dependency bump"}]
 }
 ```
 
-For a branch, `source.kind` is `branch` and `pr` is left out. `context`, `diagram` and `observations` are optional per stop.
+For a branch, `source` has `"kind": "branch"` and `"branch": "<name>"` instead of `pr`. `context`, `diagram` and `observations` are optional per stop.
 
 ## Guardrails
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Check a walkthrough JSON file against format v0 and its diff.
+"""Check a walkthrough JSON file against format v0.1 and its diff.
 
     check_walkthrough.py FILE [--repo DIR] [--strict]
 
 Rebuilds the hunk digest from `source.base...source.head` in DIR (default: the
-current directory) and checks that every alias in a stop exists and appears in
-one stop only. Lists hunks that no stop and no `routine` entry covers. Errors
+current directory). Checks that the file's anchors match it, that every alias
+exists and is placed once (whole, or as non-overlapping `hN:a-b` ranges), and
+lists hunks or added lines that no stop and no `routine` entry covers. Errors
 exit 1; warnings exit 0 unless --strict.
 """
 
@@ -19,7 +20,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hunks as hunklib  # noqa: E402
 
-ICONS = {"bug", "wrench", "path", "flask", "doc", "gear"}
+ICONS = {"bug", "wrench", "path", "flask", "doc", "gear", "ui", "data"}
+PROSE_WORDS = 80
+REF = re.compile(r"(h\d+)(?::(\d+)-(\d+))?")
 IMPORTANCE = {"critical", "normal", "context"}
 DIAGRAMS = {"sequence", "tree", "text", "mermaid"}
 OBSERVATIONS = {"decision", "cost", "limitation", "asymmetry", "unproven"}
@@ -28,14 +31,14 @@ VERDICT = re.compile(
 )
 
 KEYS = {
-    "root": {"version", "source", "title", "focus", "chapters", "routine"},
-    "source": {"kind", "repo", "pr", "base", "head"},
+    "root": {"version", "source", "hunks", "title", "focus", "chapters", "routine"},
+    "source": {"kind", "repo", "pr", "branch", "base", "head"},
     "chapter": {"title", "icon", "blurb", "stops"},
     "stop": {"title", "importance", "prose", "hunks", "context", "diagram", "observations"},
     "context": {"path", "lines", "why"},
     "diagram": {"kind", "source"},
     "observation": {"kind", "note"},
-    "routine": {"path", "note"},
+    "routine": {"path", "hunks", "note"},
 }
 
 
@@ -71,16 +74,15 @@ def keys(r, obj, kind, where):
     return True
 
 
-def sentences(s):
-    s = re.sub(r"`[^`]*`", "x", s)
-    return len([p for p in re.split(r"(?<=[.!?])\s+", s.strip()) if p])
+def words(s):
+    return len(s.split())
 
 
 def check_shape(doc, r):
     if not keys(r, doc, "root", "root"):
         return
-    if doc.get("version") != 0:
-        r.err("root", "version must be 0")
+    if doc.get("version") != 1:
+        r.err("root", "version must be 1")
     src = doc.get("source")
     if keys(r, src, "source", "source"):
         if src.get("kind") not in ("pr", "branch"):
@@ -92,6 +94,15 @@ def check_shape(doc, r):
                 r.warn("source", f"{k} is not a commit sha: {v}")
         if src.get("kind") == "pr" and not isinstance(src.get("pr"), int):
             r.err("source", "pr must be an integer when kind is pr")
+        if src.get("kind") == "branch":
+            text(r, src, "branch", "source")
+    anchors = doc.get("hunks")
+    if not isinstance(anchors, dict) or not anchors:
+        r.err("root", "hunks must map each alias to {path, id}; fill it with hunks.py --into")
+    else:
+        for a, v in anchors.items():
+            if not re.fullmatch(r"h\d+", a) or not isinstance(v, dict) or set(v) != {"path", "id"}:
+                r.err("root hunks", f"{a} must be hN -> {{path, id}}")
     text(r, doc, "title", "root")
     text(r, doc, "focus", "root")
 
@@ -119,8 +130,8 @@ def check_shape(doc, r):
             if st.get("importance") not in IMPORTANCE:
                 r.err(sw, f"importance must be one of {sorted(IMPORTANCE)}")
             prose = text(r, st, "prose", sw)
-            if prose and not 2 <= sentences(prose) <= 4:
-                r.warn(sw, f"prose has {sentences(prose)} sentences, aim for 2-4")
+            if prose and words(prose) > PROSE_WORDS:
+                r.warn(sw, f"prose has {words(prose)} words, keep it to {PROSE_WORDS}")
             hs = st.get("hunks")
             if not isinstance(hs, list) or not all(isinstance(h, str) for h in hs):
                 r.err(sw, "hunks must be a list of aliases")
@@ -153,44 +164,100 @@ def check_shape(doc, r):
         if keys(r, rt, "routine", w):
             text(r, rt, "path", w)
             text(r, rt, "note", w)
+            hs = rt.get("hunks")
+            if not isinstance(hs, list) or not hs or not all(isinstance(h, str) and re.fullmatch(r"h\d+", h) for h in hs):
+                r.err(w, "hunks must be a non-empty list of whole aliases")
 
 
 def check_hunks(doc, digest, r):
     by_alias = {h["alias"]: h for h in digest}
-    used = {}
+    anchors = doc.get("hunks") if isinstance(doc.get("hunks"), dict) else {}
+    for a, h in by_alias.items():
+        v = anchors.get(a)
+        if not isinstance(v, dict):
+            r.err("root hunks", f"{a} is missing; rerun hunks.py --into")
+        elif v.get("id") != h["id"] or v.get("path") != h["path"]:
+            r.err("root hunks", f"{a} is {v.get('id')} in the file but {h['id']} in the diff (stale)")
+    for a in sorted(set(anchors) - set(by_alias)):
+        r.err("root hunks", f"{a} is not in the diff")
+
+    whole = {}    # alias -> where
+    ranges = {}   # alias -> [(lo, hi, where)]
     stops = 0
     for ci, ch in enumerate(doc.get("chapters") or [], 1):
         for si, st in enumerate(ch.get("stops") or [], 1):
             stops += 1
-            for a in st.get("hunks") or []:
-                w = f"chapter {ci} stop {si}"
+            w = f"chapter {ci} stop {si}"
+            for ref in st.get("hunks") or []:
+                m = REF.fullmatch(ref) if isinstance(ref, str) else None
+                if not m:
+                    r.err(w, f"bad hunk reference {ref!r}; use hN or hN:from-to")
+                    continue
+                a = m.group(1)
                 if a not in by_alias:
                     r.err(w, f"unknown hunk {a}")
-                elif a in used:
-                    r.err(w, f"hunk {a} is already in {used[a]}")
+                    continue
+                if a in whole:
+                    r.err(w, f"hunk {a} is already in {whole[a]}")
+                    continue
+                if m.group(2) is None:
+                    if a in ranges:
+                        r.err(w, f"hunk {a} is whole here but split in {ranges[a][0][2]}")
+                    else:
+                        whole[a] = w
+                    continue
+                lo, hi = int(m.group(2)), int(m.group(3))
+                h = by_alias[a]
+                if h["new_end"] is None or lo > hi or lo < h["new_start"] or hi > h["new_end"]:
+                    span = "no new-side lines" if h["new_end"] is None else f"{h['new_start']}-{h['new_end']}"
+                    r.err(w, f"{ref} is outside {a}'s new-side lines ({span})")
+                    continue
+                for plo, phi, pw in ranges.get(a, []):
+                    if lo <= phi and plo <= hi:
+                        r.err(w, f"{ref} overlaps {a}:{plo}-{phi} in {pw}")
+                        break
                 else:
-                    used[a] = w
+                    ranges.setdefault(a, []).append((lo, hi, w))
 
-    diff_paths = {h["path"] for h in digest} | {h["old_path"] for h in digest if h["old_path"]}
-    routine = set()
+    routine = {}
     for i, rt in enumerate(doc.get("routine") or [], 1):
-        p = rt.get("path") if isinstance(rt, dict) else None
-        if not isinstance(p, str):
+        if not isinstance(rt, dict):
             continue
-        hit = {x for x in diff_paths if x == p or x.startswith(p.rstrip("/") + "/")}
-        if not hit:
-            r.err(f"routine {i}", f"{p} is not in the diff")
-        routine |= hit
+        w = f"routine {i}"
+        for a in rt.get("hunks") or []:
+            if a not in by_alias:
+                r.err(w, f"unknown hunk {a}")
+            elif by_alias[a]["path"] != rt.get("path"):
+                r.err(w, f"{a} belongs to {by_alias[a]['path']}, not {rt.get('path')}")
+            elif a in whole or a in ranges:
+                r.err(w, f"{a} is also in a stop")
+            elif a in routine:
+                r.err(w, f"{a} is already in {routine[a]}")
+            else:
+                routine[a] = w
 
-    uncovered = [h for h in digest if h["alias"] not in used and h["path"] not in routine]
+    placed = set(whole) | set(ranges)
+    uncovered = [h for h in digest if h["alias"] not in placed and h["alias"] not in routine]
     for h in uncovered:
         r.warn("coverage", f"{h['alias']} {h['path']} {h['header'][:60]} is in no stop and not routine")
+    for a, rs in ranges.items():
+        left = [n for n in by_alias[a]["added_lines"] if not any(lo <= n <= hi for lo, hi, _ in rs)]
+        if left:
+            r.warn("coverage", f"{a} added lines {spans(left)} are in no range")
 
-    in_stops = len(used)
-    target = in_stops / 2.5
-    if in_stops and not (target / 2 <= stops <= target * 2 + 1):
-        r.warn("sizing", f"{stops} stops for {in_stops} hunks in stops; aim for about {max(1, round(target))}")
-    return len(digest), len(used), len(digest) - len(used) - len(uncovered), len(uncovered), stops
+    target = len(placed) / 2.5
+    if placed and not (target / 2 <= stops <= target * 2 + 1):
+        r.warn("sizing", f"{stops} stops for {len(placed)} hunks in stops; aim for about {max(1, round(target))}")
+    return len(digest), len(placed), len(routine), len(uncovered), stops
+
+
+def spans(nums):
+    out, start = [], nums[0]
+    for prev, n in zip(nums, nums[1:] + [None]):
+        if n != prev + 1:
+            out.append(f"{start}-{prev}" if start != prev else f"{start}")
+            start = n
+    return ", ".join(out)
 
 
 def check_context(doc, repo, head, r):
