@@ -7,7 +7,7 @@ Claude Code skills I wrote, each installable on its own, plus the global
 
 | Skill | What it does |
 | --- | --- |
-| [`show-me`](skills/show-me/SKILL.md) | Shows how a PR, branch, diff or proposal works before you read its code: the problem, the idea, the before and after, and the decisions worth feedback. Prints terminal visuals, or writes an HTML page with [archify](https://github.com/tt-a1i/archify). Run `/show-me 123 html`. |
+| [`show-me`](skills/show-me/SKILL.md) | Shows how a PR, branch, diff or proposal works before you read its code: the problem, the idea, the before and after, and the decisions worth feedback. Prints terminal visuals, writes an HTML page with [archify](https://github.com/tt-a1i/archify), or writes a walkthrough JSON file (ordered stops over the diff's hunks) for a viewer app. Run `/show-me 123 html` or `/show-me 123 walkthrough`. |
 | [`review-loop`](skills/review-loop/SKILL.md) | Runs a blind review-and-fix loop over the branch diff. Each cycle starts a fresh reviewer agent that sees only the code, never the conversation. Run `/review-loop` before opening a PR. |
 
 ## Install one skill
