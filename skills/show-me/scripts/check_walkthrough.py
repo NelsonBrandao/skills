@@ -25,6 +25,7 @@ import hunks as hunklib  # noqa: E402
 ICONS = {"bug", "wrench", "path", "flask", "doc", "gear", "ui", "data"}
 PROSE_WORDS = 80
 SLICE_LINES = 20
+STOP_LINES = 40
 MAX_STOPS = 25
 HUNKS_PER_STOP = 4
 CODE_SPANS = 2
@@ -213,7 +214,7 @@ def check_hunks(doc, digest, r):
         for si, st in enumerate(ch.get("stops") or [], 1):
             stops += 1
             w = f"chapter {ci} stop {si}"
-            tested = False
+            tested, shown = False, 0
             last = ci == len(doc.get("chapters") or [])
             for item in st.get("hunks") or []:
                 ref = item.get("ref") if isinstance(item, dict) else item
@@ -236,6 +237,7 @@ def check_hunks(doc, digest, r):
                         r.err(w, f"hunk {a} is whole here but split in {ranges[a][0][2]}")
                     else:
                         whole[a] = w
+                        shown += len(by_alias[a]["body"])
                         if len(by_alias[a]["body"]) > SLICE_LINES:
                             r.warn(w, f"cites {a} whole ({len(by_alias[a]['body'])} lines); show its key parts as slices of 10-{SLICE_LINES} lines, each with a note, and let the rest fold")
                     continue
@@ -251,8 +253,11 @@ def check_hunks(doc, digest, r):
                         break
                 else:
                     ranges.setdefault(a, []).append((lo, hi, w))
+                    shown += hi - lo + 1
                     if hi - lo + 1 > SLICE_LINES:
                         r.warn(w, f"{ref} is {hi - lo + 1} lines; keep a slice to 10-{SLICE_LINES} lines that carry the idea")
+            if shown > STOP_LINES:
+                r.warn(w, f"shows {shown} diff lines; keep a stop to about {STOP_LINES}, its key parts only")
 
     routine = {}
     for i, rt in enumerate(doc.get("routine") or [], 1):
