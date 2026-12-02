@@ -25,6 +25,11 @@ import hunks as hunklib  # noqa: E402
 ICONS = {"bug", "wrench", "path", "flask", "doc", "gear", "ui", "data"}
 PROSE_WORDS = 80
 STOP_LINES = 40
+NOTE_WORDS = 40
+TEST_PATH = re.compile(
+    r"(^|/)(tests?|__tests__|testdata|spec|e2e)/|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$"
+    r"|(^|/)test_[^/]*\.py$|Tests?\.(swift|kt|java)$"
+)
 REF = re.compile(r"(h\d+)(?::(\d+)-(\d+))?")
 IMPORTANCE = {"critical", "normal", "context"}
 DIAGRAMS = {"sequence", "tree", "text", "mermaid"}
@@ -144,8 +149,13 @@ def check_shape(doc, r):
                     if keys(r, h, "slice", f"{sw} hunk {i}"):
                         text(r, h, "ref", f"{sw} hunk {i}")
                         text(r, h, "note", f"{sw} hunk {i}")
+                        note = h.get("note")
+                        if isinstance(note, str) and words(note) > NOTE_WORDS:
+                            r.warn(f"{sw} hunk {i}", f"note has {words(note)} words, keep it to {NOTE_WORDS}")
                 elif not isinstance(h, str):
                     r.err(f"{sw} hunk {i}", "must be hN, hN:from-to or {ref, note}")
+            if not hs and not st.get("context") and not st.get("diagram"):
+                r.warn(sw, "stop has no hunks, no context and no diagram")
             for i, c in enumerate(st.get("context") or [], 1):
                 w = f"{sw} context {i}"
                 if keys(r, c, "context", w):
@@ -197,7 +207,8 @@ def check_hunks(doc, digest, r):
         for si, st in enumerate(ch.get("stops") or [], 1):
             stops += 1
             w = f"chapter {ci} stop {si}"
-            shown = 0
+            shown, whole_here, tested = 0, False, False
+            last = ci == len(doc.get("chapters") or [])
             for item in st.get("hunks") or []:
                 ref = item.get("ref") if isinstance(item, dict) else item
                 m = REF.fullmatch(ref) if isinstance(ref, str) else None
@@ -211,11 +222,15 @@ def check_hunks(doc, digest, r):
                 if a in whole:
                     r.err(w, f"hunk {a} is already in {whole[a]}")
                     continue
+                if not last and not tested and TEST_PATH.search(by_alias[a]["path"]):
+                    tested = True
+                    r.warn(w, f"{a} is a test ({by_alias[a]['path']}); put tests in one final chapter, each stop naming the behaviour it proves")
                 if m.group(2) is None:
                     if a in ranges:
                         r.err(w, f"hunk {a} is whole here but split in {ranges[a][0][2]}")
                     else:
                         whole[a] = w
+                        whole_here = True
                         shown += len(by_alias[a]["body"])
                     continue
                 lo, hi = int(m.group(2)), int(m.group(3))
@@ -231,8 +246,8 @@ def check_hunks(doc, digest, r):
                 else:
                     ranges.setdefault(a, []).append((lo, hi, w))
                     shown += hi - lo + 1
-            if shown > STOP_LINES:
-                r.warn(w, f"shows {shown} diff lines; show the key parts, about {STOP_LINES} at most, as ranges with a note each")
+            if shown > STOP_LINES and whole_here:
+                r.warn(w, f"shows {shown} diff lines; split the whole hunks into ranges of their key parts (hN:from-to), each with a note, and let the rest fold")
 
     routine = {}
     for i, rt in enumerate(doc.get("routine") or [], 1):
