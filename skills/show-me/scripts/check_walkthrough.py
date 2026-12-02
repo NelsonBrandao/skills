@@ -24,7 +24,11 @@ import hunks as hunklib  # noqa: E402
 
 ICONS = {"bug", "wrench", "path", "flask", "doc", "gear", "ui", "data"}
 PROSE_WORDS = 80
-STOP_LINES = 40
+SLICE_LINES = 20
+MAX_STOPS = 25
+HUNKS_PER_STOP = 4
+CODE_SPANS = 2
+CODE_SPAN = re.compile(r"`[^`\n]+`")
 NOTE_WORDS = 40
 TEST_PATH = re.compile(
     r"(^|/)(tests?|__tests__|testdata|spec|e2e)/|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$"
@@ -141,6 +145,8 @@ def check_shape(doc, r):
             prose = text(r, st, "prose", sw)
             if prose and words(prose) > PROSE_WORDS:
                 r.warn(sw, f"prose has {words(prose)} words, keep it to {PROSE_WORDS}")
+            if prose and len(CODE_SPAN.findall(prose)) > CODE_SPANS:
+                r.warn(sw, f"prose names {len(CODE_SPAN.findall(prose))} identifiers; say what they do in words, and gloss the one a reader must find")
             hs = st.get("hunks")
             if hs is not None and not isinstance(hs, list):
                 r.err(sw, "hunks must be a list of hN, hN:from-to or {ref, note}")
@@ -207,7 +213,7 @@ def check_hunks(doc, digest, r):
         for si, st in enumerate(ch.get("stops") or [], 1):
             stops += 1
             w = f"chapter {ci} stop {si}"
-            shown, whole_here, tested = 0, False, False
+            tested = False
             last = ci == len(doc.get("chapters") or [])
             for item in st.get("hunks") or []:
                 ref = item.get("ref") if isinstance(item, dict) else item
@@ -230,8 +236,8 @@ def check_hunks(doc, digest, r):
                         r.err(w, f"hunk {a} is whole here but split in {ranges[a][0][2]}")
                     else:
                         whole[a] = w
-                        whole_here = True
-                        shown += len(by_alias[a]["body"])
+                        if len(by_alias[a]["body"]) > SLICE_LINES:
+                            r.warn(w, f"cites {a} whole ({len(by_alias[a]['body'])} lines); show its key parts as slices of 10-{SLICE_LINES} lines, each with a note, and let the rest fold")
                     continue
                 lo, hi = int(m.group(2)), int(m.group(3))
                 h = by_alias[a]
@@ -245,9 +251,8 @@ def check_hunks(doc, digest, r):
                         break
                 else:
                     ranges.setdefault(a, []).append((lo, hi, w))
-                    shown += hi - lo + 1
-            if shown > STOP_LINES and whole_here:
-                r.warn(w, f"shows {shown} diff lines; split the whole hunks into ranges of their key parts (hN:from-to), each with a note, and let the rest fold")
+                    if hi - lo + 1 > SLICE_LINES:
+                        r.warn(w, f"{ref} is {hi - lo + 1} lines; keep a slice to 10-{SLICE_LINES} lines that carry the idea")
 
     routine = {}
     for i, rt in enumerate(doc.get("routine") or [], 1):
@@ -271,8 +276,10 @@ def check_hunks(doc, digest, r):
     for h in uncovered:
         r.warn("coverage", f"{h['alias']} {h['path']} {h['header'][:60]} is in no stop and not routine")
 
-    target = len(placed) / 2.5
-    if placed and not (target / 2 <= stops <= target * 2 + 1):
+    target = len(placed) / HUNKS_PER_STOP
+    if stops > MAX_STOPS:
+        r.warn("sizing", f"{stops} stops; keep it to {MAX_STOPS} by merging small related changes")
+    elif placed and not (target / 2 <= stops <= target * 2 + 1):
         r.warn("sizing", f"{stops} stops for {len(placed)} hunks in stops; aim for about {max(1, round(target))}")
     return len(digest), len(placed), len(routine), len(uncovered), stops
 
