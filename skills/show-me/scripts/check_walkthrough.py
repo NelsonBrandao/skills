@@ -5,8 +5,10 @@
 
 Rebuilds the hunk digest from `source.base...source.head` in DIR (default: the
 current directory). Checks that the file's anchors match it, that every alias
-exists and is placed once (whole, or as non-overlapping `hN:a-b` ranges), and
-lists hunks or added lines that no stop and no `routine` entry covers. Errors
+exists and is placed once (whole, or as non-overlapping `hN:a-b` ranges, each
+optionally `{"ref", "note"}`), and lists hunks that no stop and no `routine`
+entry covers. A cited hunk's lines outside its ranges fold away and count as
+covered. Errors
 exit 1; warnings exit 0 unless --strict.
 """
 
@@ -22,6 +24,7 @@ import hunks as hunklib  # noqa: E402
 
 ICONS = {"bug", "wrench", "path", "flask", "doc", "gear", "ui", "data"}
 PROSE_WORDS = 80
+STOP_LINES = 40
 REF = re.compile(r"(h\d+)(?::(\d+)-(\d+))?")
 IMPORTANCE = {"critical", "normal", "context"}
 DIAGRAMS = {"sequence", "tree", "text", "mermaid"}
@@ -39,6 +42,7 @@ KEYS = {
     "diagram": {"kind", "source"},
     "observation": {"kind", "note"},
     "routine": {"path", "hunks", "note"},
+    "slice": {"ref", "note"},
 }
 
 
@@ -133,10 +137,15 @@ def check_shape(doc, r):
             if prose and words(prose) > PROSE_WORDS:
                 r.warn(sw, f"prose has {words(prose)} words, keep it to {PROSE_WORDS}")
             hs = st.get("hunks")
-            if not isinstance(hs, list) or not all(isinstance(h, str) for h in hs):
-                r.err(sw, "hunks must be a list of aliases")
-            elif not hs and not st.get("context"):
-                r.warn(sw, "stop has no hunks and no context")
+            if hs is not None and not isinstance(hs, list):
+                r.err(sw, "hunks must be a list of hN, hN:from-to or {ref, note}")
+            for i, h in enumerate(hs if isinstance(hs, list) else [], 1):
+                if isinstance(h, dict):
+                    if keys(r, h, "slice", f"{sw} hunk {i}"):
+                        text(r, h, "ref", f"{sw} hunk {i}")
+                        text(r, h, "note", f"{sw} hunk {i}")
+                elif not isinstance(h, str):
+                    r.err(f"{sw} hunk {i}", "must be hN, hN:from-to or {ref, note}")
             for i, c in enumerate(st.get("context") or [], 1):
                 w = f"{sw} context {i}"
                 if keys(r, c, "context", w):
@@ -188,7 +197,9 @@ def check_hunks(doc, digest, r):
         for si, st in enumerate(ch.get("stops") or [], 1):
             stops += 1
             w = f"chapter {ci} stop {si}"
-            for ref in st.get("hunks") or []:
+            shown = 0
+            for item in st.get("hunks") or []:
+                ref = item.get("ref") if isinstance(item, dict) else item
                 m = REF.fullmatch(ref) if isinstance(ref, str) else None
                 if not m:
                     r.err(w, f"bad hunk reference {ref!r}; use hN or hN:from-to")
@@ -205,6 +216,7 @@ def check_hunks(doc, digest, r):
                         r.err(w, f"hunk {a} is whole here but split in {ranges[a][0][2]}")
                     else:
                         whole[a] = w
+                        shown += len(by_alias[a]["body"])
                     continue
                 lo, hi = int(m.group(2)), int(m.group(3))
                 h = by_alias[a]
@@ -218,6 +230,9 @@ def check_hunks(doc, digest, r):
                         break
                 else:
                     ranges.setdefault(a, []).append((lo, hi, w))
+                    shown += hi - lo + 1
+            if shown > STOP_LINES:
+                r.warn(w, f"shows {shown} diff lines; show the key parts, about {STOP_LINES} at most, as ranges with a note each")
 
     routine = {}
     for i, rt in enumerate(doc.get("routine") or [], 1):
@@ -240,24 +255,11 @@ def check_hunks(doc, digest, r):
     uncovered = [h for h in digest if h["alias"] not in placed and h["alias"] not in routine]
     for h in uncovered:
         r.warn("coverage", f"{h['alias']} {h['path']} {h['header'][:60]} is in no stop and not routine")
-    for a, rs in ranges.items():
-        left = [n for n in by_alias[a]["added_lines"] if not any(lo <= n <= hi for lo, hi, _ in rs)]
-        if left:
-            r.warn("coverage", f"{a} added lines {spans(left)} are in no range")
 
     target = len(placed) / 2.5
     if placed and not (target / 2 <= stops <= target * 2 + 1):
         r.warn("sizing", f"{stops} stops for {len(placed)} hunks in stops; aim for about {max(1, round(target))}")
     return len(digest), len(placed), len(routine), len(uncovered), stops
-
-
-def spans(nums):
-    out, start = [], nums[0]
-    for prev, n in zip(nums, nums[1:] + [None]):
-        if n != prev + 1:
-            out.append(f"{start}-{prev}" if start != prev else f"{start}")
-            start = n
-    return ", ".join(out)
 
 
 def check_context(doc, repo, head, r):
