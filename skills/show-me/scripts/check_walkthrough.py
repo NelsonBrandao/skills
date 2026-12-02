@@ -26,6 +26,8 @@ ICONS = {"bug", "wrench", "path", "flask", "doc", "gear", "ui", "data"}
 PROSE_WORDS = 80
 SLICE_LINES = 20
 STOP_LINES = 40
+MIN_SLICE_LINES = 4
+MAX_SHORT_SLICES = 3
 MAX_STOPS = 25
 HUNKS_PER_STOP = 4
 CODE_SPANS = 2
@@ -214,7 +216,7 @@ def check_hunks(doc, digest, r):
         for si, st in enumerate(ch.get("stops") or [], 1):
             stops += 1
             w = f"chapter {ci} stop {si}"
-            tested, shown = False, 0
+            tested, shown, slices = False, 0, []
             last = ci == len(doc.get("chapters") or [])
             for item in st.get("hunks") or []:
                 ref = item.get("ref") if isinstance(item, dict) else item
@@ -254,8 +256,13 @@ def check_hunks(doc, digest, r):
                 else:
                     ranges.setdefault(a, []).append((lo, hi, w))
                     shown += hi - lo + 1
+                    slices.append((ref, hi - lo + 1))
                     if hi - lo + 1 > SLICE_LINES:
                         r.warn(w, f"{ref} is {hi - lo + 1} lines; keep a slice to 10-{SLICE_LINES} lines that carry the idea")
+            if len(slices) > MAX_SHORT_SLICES:
+                for ref, n in slices:
+                    if n < MIN_SLICE_LINES:
+                        r.warn(w, f"{ref} is {n} lines; a slice that short folds into its stop or goes to routine, unless it is the point of the stop")
             if shown > STOP_LINES:
                 r.warn(w, f"shows {shown} diff lines; keep a stop to about {STOP_LINES}, its key parts only")
 
